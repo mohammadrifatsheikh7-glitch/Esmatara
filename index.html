@@ -217,7 +217,6 @@
       console.error('Firebase init error:', e);
     }
 
-    // প্রতি বটের জন্য সম্পূর্ণ আলাদা কালেকশন — আগের বটের সাথে ডেটা মিশবে না
     function usersCollection() {
       return db.collection('users_' + BOT_NAME);
     }
@@ -269,13 +268,9 @@
     let userLeftForAd = false;
     let lastLinkIndex = -1;
     let isSaving = false;
-    let rewardQueue = Promise.resolve();
     let adsEnabled = true;
     let settingsUnsub = null;
     let saveTimeout = null;
-    let pendingResetTimeout = null;
-    let linkOpenTime = 0;
-    let returnPollInterval = null;
 
     const $  = s => document.querySelector(s);
     const $$ = s => document.querySelectorAll(s);
@@ -310,7 +305,6 @@
       if (!db || !currentUserId || !userData || isSaving) return;
       isSaving = true;
       try {
-        // Metadata only: never overwrite balances with stale browser cache.
         await userDocRef().set({
           country: userData.country || 'Global',
           first_name: userDisplayName || 'User',
@@ -325,7 +319,6 @@
       }
     }
 
-    // Debounce Firebase writes so concurrent users don't cause lag
     function scheduleSave(force) {
       if (force) {
         if (saveTimeout) {
@@ -378,7 +371,6 @@
     }
 
     function settingsRef() {
-      // প্রতি বটের জন্য আলাদা settings — এক বটে কাজ বন্ধ করলে অন্য বটে প্রভাব পড়বে না
       return db.collection('settings').doc(BOT_NAME);
     }
 
@@ -523,7 +515,6 @@
       window.addEventListener('focus', onVisibilityChange);
       window.addEventListener('pageshow', onVisibilityChange);
 
-      // Flush pending save when user leaves the app
       document.addEventListener('visibilitychange', function () {
         if (document.hidden && saveTimeout) {
           clearTimeout(saveTimeout);
@@ -563,7 +554,6 @@
       $('#total-points').textContent = Math.floor(userData.total_points || 0);
       $('#total-balance').textContent = Number(userData.total_balance || 0).toFixed(2) + ' tk';
       const btn = $('#btn-watch-ad');
-      // Disable while watching OR waiting for return from direct link
       const canWatch = adsEnabled && ALLOWED_COUNTRIES.includes(country) && !isWatchingAd && !pendingDirectReward;
       btn.disabled = !canWatch;
       const msg = $('#work-disabled-msg');
@@ -594,21 +584,16 @@
       btn.disabled = true;
       btn.innerHTML = '<span class="icon">⏳</span> Loading Ad...';
 
-      let usedDirectFallback = false;
-
       try {
         if (typeof show_12223036 === 'function') {
           try {
             await show_12223036();
-            // SDK success → reward immediately
             finishAdAndReward();
           } catch (sdkErr) {
             console.warn('SDK ad error:', sdkErr);
-            usedDirectFallback = true;
             openDirectLinkFallback();
           }
         } else {
-          usedDirectFallback = true;
           openDirectLinkFallback();
         }
       } catch (e) {
@@ -617,23 +602,10 @@
       }
     }
 
-    function clearReturnPoll() {
-      if (returnPollInterval) {
-        clearInterval(returnPollInterval);
-        returnPollInterval = null;
-      }
-    }
-
     function resetWatchButton() {
       isWatchingAd = false;
       pendingDirectReward = false;
       userLeftForAd = false;
-      linkOpenTime = 0;
-      if (pendingResetTimeout) {
-        clearTimeout(pendingResetTimeout);
-        pendingResetTimeout = null;
-      }
-      clearReturnPoll();
       const btn = $('#btn-watch-ad');
       if (btn) {
         btn.innerHTML = '<span class="icon">▶</span> Watch Ad';
@@ -642,7 +614,6 @@
     }
 
     async function finishAdAndReward() {
-      // Keep the button locked until the Firestore transaction has completed.
       if (!isWatchingAd) return;
       await giveReward();
       resetWatchButton();
@@ -650,18 +621,10 @@
 
     function tryRewardOnReturn() {
       if (!pendingDirectReward || !isWatchingAd) return;
-      // Minimum 300ms must pass so accidental instant reward না হয়
-      if (Date.now() - linkOpenTime < 300) return;
-
       const isVisible = !document.hidden && document.visibilityState === 'visible';
       if (isVisible || userLeftForAd) {
         pendingDirectReward = false;
         userLeftForAd = false;
-        if (pendingResetTimeout) {
-          clearTimeout(pendingResetTimeout);
-          pendingResetTimeout = null;
-        }
-        clearReturnPoll();
         finishAdAndReward();
       }
     }
@@ -671,43 +634,12 @@
       pendingDirectReward = true;
       userLeftForAd = false;
       isWatchingAd = true;
-      linkOpenTime = Date.now();
 
       const btn = $('#btn-watch-ad');
       if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<span class="icon">⏳</span> Ad দেখুন...';
       }
-
-      // Safety: never leave button stuck forever (90s max)
-      if (pendingResetTimeout) clearTimeout(pendingResetTimeout);
-      pendingResetTimeout = setTimeout(function () {
-        if (pendingDirectReward) {
-          pendingDirectReward = false;
-          userLeftForAd = false;
-          isWatchingAd = false;
-          clearReturnPoll();
-          updateUI();
-          const b = $('#btn-watch-ad');
-          if (b) b.innerHTML = '<span class="icon">▶</span> Watch Ad';
-          showToast('সময় শেষ। আবার চেষ্টা করুন।');
-        }
-      }, 90000);
-
-      // Aggressive polling — টেলিগ্রাম মিনি অ্যাপে visibility event দেরি হলেও দ্রুত ধরবে
-      clearReturnPoll();
-      returnPollInterval = setInterval(function () {
-        if (!pendingDirectReward) {
-          clearReturnPoll();
-          return;
-        }
-        // ইউজার বাইরে গিয়েছে কিনা চেক
-        if (document.hidden || document.visibilityState === 'hidden') {
-          userLeftForAd = true;
-        }
-        // ফিরে এলেই রিওয়ার্ড
-        tryRewardOnReturn();
-      }, 200);
 
       try {
         window.open(link, '_blank');
@@ -727,7 +659,6 @@
         return;
       }
 
-      // User came back — immediately try reward
       tryRewardOnReturn();
     }
 
@@ -748,7 +679,6 @@
         return;
       }
 
-      // Optimistic display, but the authoritative credit is an atomic Firestore transaction.
       const rewardId = makeRewardId();
       const pendingKey = 'abidsheikh001_pending_rewards_' + currentUserId;
       let pending = [];
@@ -757,7 +687,7 @@
       try { localStorage.setItem(pendingKey, JSON.stringify(pending)); } catch (_) {}
 
       const btn = $('#btn-watch-ad');
-      if (btn) { btn.disabled = true; btn.innerHTML = '<span class="icon">⏳</span> Saving Reward...'; }
+      if (btn) { btn.disabled = true; btn.innerHTML = '<span class="icon">⏳</span> Saving...'; }
       try {
         await creditRewardOnce(rewardId);
         const fresh = await loadUserFromFirebase();
@@ -766,7 +696,7 @@
         updateUI();
         pending = pending.filter(id => id !== rewardId);
         try { localStorage.setItem(pendingKey, JSON.stringify(pending)); } catch (_) {}
-        showToast('+1 পয়েন্ট (+0.08 tk) যোগ হয়েছে!');
+        // সাকসেস টোস্ট ইচ্ছাকৃতভাবে বাদ দেওয়া হয়েছে
       } catch (err) {
         console.error('Reward transaction failed:', err);
         showToast('পয়েন্ট সেভ হয়নি। ইন্টারনেট ঠিক হলে আবার চেষ্টা করুন।');
@@ -781,7 +711,7 @@
         .doc(String(currentUserId)).collection('events').doc(rewardId);
       await db.runTransaction(async function(tx) {
         const eventSnap = await tx.get(eventRef);
-        if (eventSnap.exists) return; // idempotent: same reward cannot be credited twice
+        if (eventSnap.exists) return; // একই রিওয়ার্ড দুইবার যোগ হবে না
         tx.set(userDocRef(), {
           current_points: firebase.firestore.FieldValue.increment(1),
           current_balance: firebase.firestore.FieldValue.increment(0.08),
@@ -922,7 +852,6 @@
           if (!name || name.toLowerCase() === 'user') {
             name = 'ID: ' + realTgId;
           }
-          // মোট = total + current (কাজ করলেই দেখাবে)
           const showP = (Number(d.total_points) || 0) + (Number(d.current_points) || 0);
           const showB = (Number(d.total_balance) || 0) + (Number(d.current_balance) || 0);
           const country = d.country || 'Global';
@@ -947,7 +876,6 @@
       }
 
       try {
-        // আলাদা কালেকশন — আগের বটের users কালেকশনে কিছুই যাবে না
         const snapshot = await usersCollection().limit(100).get();
         if (snapshot.empty) {
           list.innerHTML = '<p class="loading-text">কোনো ইউজার নেই</p>';
@@ -975,7 +903,6 @@
         return;
       }
       try {
-        // আলাদা কালেকশন — আগের বটের withdraws এ কিছুই যাবে না
         const snapshot = await withdrawsCollection()
           .orderBy('created_at', 'desc')
           .limit(80)
